@@ -41,3 +41,17 @@ def test_config_never_serializes_secrets(tmp_path):
     serialized = str(d)
     assert "sk-" not in serialized
     assert "AWS_BEARER_TOKEN_BEDROCK" not in serialized
+
+
+def test_needs_setup_only_without_config_on_a_tty(tmp_path, monkeypatch):
+    import sys
+    from orca import cli
+
+    monkeypatch.setattr(cli, "CONFIG_PATH", tmp_path / "config.toml")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    assert cli.needs_setup() is True
+    (tmp_path / "config.toml").write_text("")
+    assert cli.needs_setup() is False
+    (tmp_path / "config.toml").unlink()
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    assert cli.needs_setup() is False

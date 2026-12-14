@@ -8,6 +8,7 @@ Ctrl-D). Rendering throughout goes through the single themed Console from
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import typer
@@ -17,6 +18,7 @@ from rich.table import Table
 
 from orca.config import (
     AUDIT_LOG_PATH,
+    CONFIG_PATH,
     CLOUD_PROVIDERS,
     ESCALATION_POLICIES,
     HISTORY_PATH,
@@ -241,9 +243,18 @@ SYSTEM_PROMPT = (
 )
 
 
+def needs_setup() -> bool:
+    """True on first run: no saved config yet and a human at the keyboard."""
+    return not CONFIG_PATH.exists() and sys.stdin.isatty()
+
+
 def repl(root: Path, *, yolo: bool = False, plain: bool = False) -> None:
     console = make_console(force_plain=plain)
     ensure_orca_home()
+    if needs_setup():
+        console.print("[orca.heading]Welcome to Orca![/orca.heading] Let's set things up first.\n")
+        init()
+        console.print()
     config = OrcaConfig.load()
     apply_bedrock_env(config)
 
