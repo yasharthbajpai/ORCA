@@ -1,0 +1,56 @@
+name: Publish to PyPI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "orca/**"
+      - "pyproject.toml"
+  workflow_dispatch:
+
+# One release at a time so version bumps can't race.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv && uv pip install -e ".[dev]"
+      - run: uv run pytest -q
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write # PyPI trusted publishing (no API token needed)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+
+      # PyPI never accepts the same version twice, so each push publishes
+      # (latest version on PyPI) + 1 patch. The repo file is left untouched.
+      - name: Bump patch version past what's on PyPI
+        run: |
+          python3 - <<'PY'
+          import json, re, urllib.request, urllib.error
+          src = open("pyproject.toml").read()
+          local = re.search(r'^version = "(\d+)\.(\d+)\.(\d+)"', src, re.M)
+          local = tuple(map(int, local.groups()))
+          try:
+              data = json.load(urllib.request.urlopen("https://pypi.org/pypi/orcaa/json"))
+              pub = tuple(map(int, data["info"]["version"].split(".")[:3]))
+              new = max(local, (pub[0], pub[1], pub[2] + 1))
+          except urllib.error.HTTPError:
+              new = local
+          v = ".".join(map(str, new))
+          open("pyproject.toml", "w").write(re.sub(r'^version = ".*"', f'version = "{v}"', src, count=1, flags=re.M))
+          print("Publishing", v)
+          PY
+
+      - run: uv build
+      - uses: pypa/gh-action-pypi-publish@release/v1
