@@ -12,9 +12,14 @@ server — which is the whole point of the privacy shield: the model can
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterator
+
+# Downloads are explicit (`orca models pull` / `orca init`); chat must never
+# spam progress bars. Set before huggingface_hub / mlx_lm are first used.
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
 _TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 
@@ -96,7 +101,16 @@ class LocalEngine:
     def load(self) -> None:
         from mlx_lm import load
 
-        self._model, self._tokenizer = load(self.repo_id)
+        # If the weights are already cached, load from the local snapshot:
+        # no network round-trip, no "Fetching N files" output.
+        source = self.repo_id
+        try:
+            from huggingface_hub import snapshot_download
+
+            source = snapshot_download(self.repo_id, local_files_only=True)
+        except Exception:
+            pass
+        self._model, self._tokenizer = load(source)
 
     def unload(self) -> None:
         self._model = None
@@ -113,10 +127,14 @@ class LocalEngine:
         self.repo_id = new_repo_id
         self.load()
 
-    def _build_prompt(self, messages: list[dict], tools: list[dict] | None) -> str:
+    def _build_prompt(
+        self, messages: list[dict], tools: list[dict] | None, enable_thinking: bool | None = None
+    ) -> str:
         kwargs: dict[str, Any] = {"add_generation_prompt": True}
         if tools:
             kwargs["tools"] = tools
+        if enable_thinking is not None:
+            kwargs["enable_thinking"] = enable_thinking
         return self._tokenizer.apply_chat_template(messages, **kwargs)
 
     def stream(
@@ -125,6 +143,7 @@ class LocalEngine:
         *,
         tools: list[dict] | None = None,
         max_tokens: int = 2048,
+        enable_thinking: bool | None = None,
     ) -> Iterator[str]:
         """Stream raw text chunks from the model. Tool-call parsing happens
         on the accumulated text after the stream completes, via `generate`."""
@@ -133,7 +152,7 @@ class LocalEngine:
         if not self.is_loaded:
             self.load()
 
-        prompt = self._build_prompt(messages, tools)
+        prompt = self._build_prompt(messages, tools, enable_thinking)
         for response in stream_generate(self._model, self._tokenizer, prompt, max_tokens=max_tokens):
             yield response.text
 
@@ -144,6 +163,7 @@ class LocalEngine:
         tools: list[dict] | None = None,
         max_tokens: int = 2048,
         on_token=None,
+        enable_thinking: bool | None = None,
     ) -> GenerationResult:
         """Generate a full response and parse tool calls, retrying a bounded
         number of times if the model emits malformed tool-call JSON.
@@ -158,7 +178,9 @@ class LocalEngine:
 
         while True:
             chunks = []
-            for chunk in self.stream(attempt_messages, tools=tools, max_tokens=max_tokens):
+            for chunk in self.stream(
+                attempt_messages, tools=tools, max_tokens=max_tokens, enable_thinking=enable_thinking
+            ):
                 chunks.append(chunk)
                 if on_token:
                     on_token(chunk)

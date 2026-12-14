@@ -1,120 +1,170 @@
-"""The live dive-phase tracker.
+"""The live dive view: what Orca is doing, as it does it.
 
-Driven by real `orca.orchestrator.DiveEvent`s, not scripted animation.
-Active phase shows a spinner-ish "...", completed shows a check, failed
-shows a coral cross. Phases that genuinely never happen — e.g. "Asking
-cloud advisor" when a task stays fully local — are dimmed and explicitly
-marked `skipped (...)`, never silently checked. A privacy display that
-fakes its checkmarks is worse than no display at all.
+One "Diving into…" header per task. Each tool call becomes a single line
+that settles into ✓ / ✗ / 🚫 when it finishes; a spinner shows the model
+thinking, with elapsed time; the model's answer streams into a preview panel
+that the final "Orca says" panel replaces. Every line is driven by a real
+agent-loop event — nothing here is scripted.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import time
 
 from rich.console import Console, Group
 from rich.live import Live
+from rich.markdown import Markdown
+from rich.panel import Panel
+from rich.spinner import Spinner
 from rich.text import Text
 
-from orca.orchestrator import DiveEvent, Phase, PhaseState
+from orca.agent.loop import AgentHooks, Decision
+from orca.agent.providers.base import ToolCall
+from orca.agent.tools import ToolOutcome
+from orca.ui.permissions import ask_permission_panel
 from orca.ui.theme import ColorTier, Marker, get_color_tier
 
-_PHASE_LABELS = {
-    Phase.INSPECTING: ("📄", "Inspecting files"),
-    Phase.THINKING: ("🐚", "Thinking locally"),
-    Phase.MASKING: ("🔒", "Masking sensitive data"),
-    Phase.ASKING_CLOUD: ("☁️ ", "Asking cloud advisor"),
-    Phase.PROCESSING_ADVICE: ("⚙️ ", "Processing advice locally"),
-    Phase.EXECUTING: ("⚡", "Executing action"),
-}
-
-_PHASE_ORDER = [
-    Phase.INSPECTING,
-    Phase.THINKING,
-    Phase.MASKING,
-    Phase.ASKING_CLOUD,
-    Phase.PROCESSING_ADVICE,
-    Phase.EXECUTING,
-]
+_ICONS = {"Read": "📄", "Write": "📝", "Edit": "✏️ ", "Bash": "🐚", "Glob": "🔍", "Grep": "🔍"}
 
 
-@dataclass
-class _Row:
-    state: PhaseState = PhaseState.SKIPPED
-    detail: str = ""
-
-
-class DiveView:
-    """Renders one "Diving into <task>..." block per loop iteration and
-    keeps the current block live-updated as DiveEvents arrive. Finished
-    iterations are frozen into normal scrollback (Claude-Code-style
-    append-only transcript) rather than overwritten, so the history of a
-    multi-step task stays readable after the fact.
-    """
-
-    def __init__(self, console: Console, task_label: str) -> None:
+class DiveView(AgentHooks):
+    def __init__(self, console: Console, task: str, model: str) -> None:
         self.console = console
-        self.task_label = task_label
+        self.task = task if len(task) <= 60 else task[:57] + "..."
+        self.model = model
         self.tier = get_color_tier(console)
         self.marker = Marker(self.tier)
-        self._rows: dict[Phase, _Row] = {p: _Row() for p in _PHASE_ORDER}
-        self._current_iteration = 1
         self._live: Live | None = None
+        self._status = "thinking"
+        self._started = time.monotonic()
+        self._text = ""
+        self._current: tuple[str, str] | None = None  # (tool name, label) while running
+
+    # --- lifecycle ---------------------------------------------------------
 
     def __enter__(self) -> "DiveView":
-        self._live = Live(self._render(), console=self.console, refresh_per_second=10, transient=False)
-        self._live.__enter__()
+        self.console.print(Text(f'🐋 Diving into "{self.task}"', style="orca.heading"))
+        self._started = time.monotonic()
+        self._live = Live(get_renderable=self._render, console=self.console, refresh_per_second=10, transient=True)
+        self._live.start()
         return self
 
     def __exit__(self, *exc) -> None:
-        if self._live:
-            self._live.update(self._render())
-            self._live.__exit__(*exc)
+        self._stop_live()
 
-    def handle(self, event: DiveEvent) -> None:
-        if event.iteration != self._current_iteration and self._live:
-            # Freeze the finished iteration into scrollback, then start a
-            # fresh live block for the new one.
-            self._live.update(self._render())
-            self._live.__exit__(None, None, None)
-            self._current_iteration = event.iteration
-            self._rows = {p: _Row() for p in _PHASE_ORDER}
-            self._live = Live(self._render(), console=self.console, refresh_per_second=10, transient=False)
-            self._live.__enter__()
+    def _stop_live(self) -> None:
+        if self._live is not None:
+            self._live.stop()
+            self._live = None
 
-        self._rows[event.phase] = _Row(state=event.state, detail=event.detail)
-        if self._live:
-            self._live.update(self._render())
+    def _resume_live(self) -> None:
+        if self._live is None:
+            self._started = time.monotonic()
+            self._live = Live(get_renderable=self._render, console=self.console, refresh_per_second=10, transient=True)
+            self._live.start()
 
-    def _render(self) -> Group:
-        label = self.task_label if self._current_iteration == 1 else f"{self.task_label} (step {self._current_iteration})"
-        lines = [Text(f"🐋 Diving into {label}...", style="orca.heading")]
-        for phase in _PHASE_ORDER:
-            row = self._rows[phase]
-            icon, plabel = _PHASE_LABELS[phase]
-            lines.append(self._render_row(icon, plabel, row))
-        return Group(*lines)
+    # --- rendering ---------------------------------------------------------
 
-    def _render_row(self, icon: str, label: str, row: _Row) -> Text:
+    def _render(self):
+        elapsed = int(time.monotonic() - self._started)
+        parts = []
+        if self._current:
+            name, label = self._current
+            icon = _ICONS.get(name, "•") + " " if self.tier is not ColorTier.PLAIN else ""
+            parts.append(Text(f"   {icon}{name:<5} {label}  ...", style="orca.primary"))
+        label = {"thinking": f"Thinking with {self.model}"}.get(self._status, self._status.capitalize())
+        spin = Spinner("dots", text=Text(f" {label}…  ({elapsed}s · ctrl-c to surface)", style="orca.muted"), style="orca.primary")
+        parts.append(spin if self.tier is not ColorTier.PLAIN else Text(f"   {label}... ({elapsed}s)", style="orca.muted"))
+        if self._text.strip():
+            tail = "\n".join(self._text.strip().splitlines()[-max(self.console.size.height - 10, 6):])
+            parts.insert(0, Panel(Markdown(tail, style="orca.body"), title="🐋 Orca says:", title_align="left", border_style="orca.border"))
+        return Group(*parts)
+
+    def _tool_line(self, name: str, label: str, marker: str, marker_style: str, summary: str) -> Text:
+        icon = _ICONS.get(name, "•") + " " if self.tier is not ColorTier.PLAIN else ""
         line = Text("   ")
-        if self.tier is not ColorTier.PLAIN:
-            line.append(f"{icon} ")
-        padded_label = f"{label:<26}"
-
-        if row.state == PhaseState.ACTIVE:
-            line.append(padded_label, style="orca.body")
-            line.append(" ...", style="orca.primary")
-        elif row.state == PhaseState.DONE:
-            line.append(padded_label, style="orca.body")
-            line.append(self.marker.ok, style="orca.ready")
-        elif row.state == PhaseState.FAILED:
-            line.append(padded_label, style="orca.danger")
-            line.append(self.marker.fail, style="orca.danger")
-        else:  # SKIPPED
-            suffix = f" skipped ({row.detail})" if row.detail else " skipped"
-            line.append(padded_label + suffix, style="orca.muted")
-
-        if row.detail and row.state in (PhaseState.ACTIVE, PhaseState.DONE, PhaseState.FAILED):
-            line.append(f"  [{row.detail}]", style="orca.muted")
-
+        line.append(f"{icon}{name:<5} ", style="orca.body")
+        line.append(f"{label:<34.34} ", style="orca.body")
+        line.append(marker, style=marker_style)
+        if summary:
+            line.append(f"  {summary}", style="orca.muted")
         return line
+
+    # --- AgentHooks --------------------------------------------------------
+
+    def on_turn_start(self, step: int) -> None:
+        self._status = "thinking"
+        self._text = ""
+        self._resume_live()
+
+    def on_status(self, message: str) -> None:
+        self._status = message
+
+    def on_text(self, chunk: str) -> None:
+        self._status = "writing"
+        self._text += chunk
+
+    def on_turn_end(self, text: str, has_tools: bool) -> None:
+        self._text = ""
+        if has_tools and text.strip():
+            # A note between tool calls: keep it, quietly.
+            self._stop_live()
+            self.console.print(Text("   " + " ".join(text.strip().split())[:200], style="orca.quote"))
+            self._resume_live()
+
+    def on_notice(self, message: str) -> None:
+        self._stop_live()
+        self.console.print(Text(f"   ⚠ {message}", style="orca.warn"))
+        self._resume_live()
+
+    def on_tool_start(self, call: ToolCall, label: str) -> None:
+        self._current = (call.name, label)
+        self._status = "working"
+
+    def on_tool_done(self, call: ToolCall, label: str, outcome: ToolOutcome, masked: int) -> None:
+        self._current = None
+        self._stop_live()
+        if outcome.withheld and call.name == "Read":
+            icon_marker, style = "🚫" if self.tier is not ColorTier.PLAIN else "[local]", "orca.shield"
+        elif outcome.ok:
+            icon_marker, style = self.marker.ok, "orca.ready"
+        else:
+            icon_marker, style = self.marker.fail, "orca.danger"
+        summary = outcome.summary
+        if masked:
+            summary += f" · 🔒 {masked} masked" if self.tier is not ColorTier.PLAIN else f" · {masked} masked"
+        self.console.print(self._tool_line(call.name, label, icon_marker, style, summary))
+        self._print_detail(call.name, outcome)
+        self._resume_live()
+
+    def _print_detail(self, name: str, outcome: ToolOutcome) -> None:
+        if name == "Edit" and outcome.diff:
+            lines = [l for l in outcome.diff.splitlines() if not l.startswith(("---", "+++"))][:14]
+            for line in lines:
+                style = "orca.ready" if line.startswith("+") else "orca.danger" if line.startswith("-") else "orca.muted"
+                self.console.print(Text("        " + line[:100], style=style))
+        elif name == "Bash" and outcome.output and not outcome.hide_output_from_model:
+            lines = [l for l in outcome.output.strip().splitlines() if l.strip()]
+            shown = lines if len(lines) <= 6 else lines[:3] + ["…"] + lines[-3:]
+            for line in shown:
+                self.console.print(Text("        " + line[:100], style="orca.muted"))
+
+    def on_tool_denied(self, call: ToolCall, label: str) -> None:
+        self._current = None
+        self._stop_live()
+        self.console.print(self._tool_line(call.name, label, self.marker.skip, "orca.warn", "declined"))
+        self._resume_live()
+
+    def on_error(self, message: str) -> None:
+        self._stop_live()
+        self.console.print(Text(f"   {self.marker.fail} {message}", style="orca.danger"))
+
+    def on_interrupt(self) -> None:
+        self._stop_live()
+        self.console.print(Text("   Surfaced. The task was stopped.", style="orca.warn"))
+
+    def ask_permission(self, name: str, label: str, preview: str, warning: str) -> Decision:
+        self._stop_live()
+        decision = ask_permission_panel(self.console, name, label, preview, warning)
+        self._resume_live()
+        return decision

@@ -25,6 +25,7 @@ _SURROGATE_LABELS = {
     SpanCategory.PRIVATE_KEY: "PRIVATE_KEY",
     SpanCategory.HOME_PATH: "PATH",
     SpanCategory.HIGH_ENTROPY: "SECRET",
+    SpanCategory.ENV_SECRET: "ENV",
     SpanCategory.PERSON: "PERSON",
     SpanCategory.ADDRESS: "ADDRESS",
     SpanCategory.ORGANIZATION: "ORG",

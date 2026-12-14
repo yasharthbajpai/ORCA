@@ -15,18 +15,18 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
-from orca.config import OrcaConfig
-from orca.models.cloud.registry import probe_advisor_ready
+from orca.agent.providers.base import Provider
+from orca.agent.tools import TOOL_SPECS
+from orca.config import PROVIDER_LABELS, OrcaConfig
 from orca.models.registry import get_spec, is_downloaded
 from orca.privacy import PrivacyShield, ShieldState
-from orca.tools.registry import ToolRegistry
 from orca.ui.banner import MOTTO, SUBTITLE, TAGLINE_LINES, render_plain_wordmark, render_wordmark
 from orca.ui.theme import ColorTier, get_color_tier
 
 TIPS = [
     "Ask, automate, analyze, or just explore.",
-    "Your data stays local (unless you allow cloud help).",
-    "Type 'help' to get started.",
+    "Secrets and .env files stay on your Mac; the rest can go to the model.",
+    "Type / to see commands: /provider, /model, /privacy.",
 ]
 
 QUOTE = '"Not just another chatbot.\nA companion that swims with you."\n— Orca'
@@ -42,43 +42,40 @@ class StatusSegment:
 
 @dataclass
 class SplashStatus:
+    model: StatusSegment
     local_model: StatusSegment
-    cloud_advisor: StatusSegment
     privacy_shield: StatusSegment
     tools: StatusSegment
 
 
-def gather_status(config: OrcaConfig, shield: PrivacyShield, tools: ToolRegistry) -> SplashStatus:
-    local_spec = get_spec(config.local.model)
-    local_ready = bool(local_spec and is_downloaded(local_spec))
-    local_detail = "Ready" if local_ready else "Not downloaded — run `orca models pull`"
+def gather_status(config: OrcaConfig, shield: PrivacyShield, provider: Provider) -> SplashStatus:
+    ready, note = provider.probe()
+    model_detail = f"{config.provider} · {config.model}" if ready else f"{PROVIDER_LABELS[config.provider]}: {note}"
 
-    advisor_ready, advisor_detail = probe_advisor_ready(config)
+    spec = get_spec(config.models["local"])
+    local_ready = bool(spec and is_downloaded(spec))
+    local_detail = "Ready (offline)" if local_ready else "Not downloaded"
 
-    shield_status = shield.status()
-    shield_ready = shield_status.state == ShieldState.ACTIVE
-    shield_degraded = shield_status.state == ShieldState.DEGRADED
-    if shield_ready:
-        shield_detail = "Active"
-    elif shield_degraded:
-        shield_detail = "Degraded (classifier not loaded)"
+    st = shield.status()
+    if st.state == ShieldState.OFFLINE:
+        shield_detail, shield_ready, degraded = "Offline", False, False
+    elif st.classifier_loaded:
+        shield_detail, shield_ready, degraded = "Active", True, False
     else:
-        shield_detail = "Offline"
-
-    tool_count = tools.count()
+        shield_detail, shield_ready, degraded = "Active · patterns only", True, True
 
     return SplashStatus(
+        model=StatusSegment("Model", ready, model_detail),
         local_model=StatusSegment("Local Model", local_ready, local_detail),
-        cloud_advisor=StatusSegment("Cloud Advisor", advisor_ready, f"{advisor_detail}"),
-        privacy_shield=StatusSegment("Privacy Shield", shield_ready, shield_detail, degraded=shield_degraded),
-        tools=StatusSegment("Tools", tool_count > 0, f"{tool_count} available"),
+        privacy_shield=StatusSegment("Privacy Shield", shield_ready, shield_detail, degraded=degraded),
+        tools=StatusSegment("Tools", True, f"{len(TOOL_SPECS)} available"),
     )
 
 
 def _status_line(seg: StatusSegment, tier: ColorTier) -> Text:
     icon = {
+        "Model": "🧠",
         "Local Model": "🏠",
-        "Cloud Advisor": "☁️ ",
         "Privacy Shield": "🛡️ ",
         "Tools": "🔧",
     }.get(seg.label, "•")
@@ -101,7 +98,7 @@ def _status_line(seg: StatusSegment, tier: ColorTier) -> Text:
     return text
 
 
-def render_splash(console: Console, config: OrcaConfig, shield: PrivacyShield, tools: ToolRegistry) -> None:
+def render_splash(console: Console, config: OrcaConfig, shield: PrivacyShield, provider: Provider) -> None:
     tier = get_color_tier(console)
     width = console.size.width if console.size else 100
 
@@ -120,8 +117,8 @@ def render_splash(console: Console, config: OrcaConfig, shield: PrivacyShield, t
 
     console.print()
 
-    status = gather_status(config, shield, tools)
-    segments = [status.local_model, status.cloud_advisor, status.privacy_shield, status.tools]
+    status = gather_status(config, shield, provider)
+    segments = [status.model, status.local_model, status.privacy_shield, status.tools]
     columns_count = 4 if width >= 70 else 2
     console.print(Columns([_status_line(s, tier) for s in segments], equal=True, expand=True, width=None))
 

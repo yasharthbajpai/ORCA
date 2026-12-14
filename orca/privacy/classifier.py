@@ -91,7 +91,7 @@ class PrivacyClassifier:
                 {"role": "system", "content": _SYSTEM_PROMPT},
                 {"role": "user", "content": text},
             ]
-            result = self._engine.generate(messages, max_tokens=max_tokens)
+            result = self._engine.generate(messages, max_tokens=max_tokens, enable_thinking=False)
             return self._parse_response(text, result.text)
         except Exception:
             return []

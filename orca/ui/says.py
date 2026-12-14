@@ -15,7 +15,8 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from rich.console import Console
+from rich.console import Console, Group
+from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.text import Text
 
@@ -62,41 +63,50 @@ def _bar(confidence: float) -> str:
     return "█" * filled + "░" * (BAR_WIDTH - filled)
 
 
-def privacy_footer(*, spans_masked_total: int, escalated: bool) -> str:
-    """Generated from real vault/escalation state, never a hardcoded string."""
-    if not escalated:
+def privacy_footer(*, remote: bool, masked: int, withheld: int) -> str:
+    """Generated from what the gateway really did this task, never a hardcoded string."""
+    if not remote:
         return "Stayed fully local. 🔒"
-    if spans_masked_total == 0:
-        return "No secrets were harmed. 🔒"
-    plural = "secret" if spans_masked_total == 1 else "secrets"
-    return f"{spans_masked_total} {plural} masked before leaving. 🔒"
+    parts = []
+    if masked:
+        parts.append(f"{masked} {'secret' if masked == 1 else 'secrets'} masked")
+    if withheld:
+        parts.append(f"{withheld} {'file' if withheld == 1 else 'files'} stayed on your Mac")
+    return (" · ".join(parts) if parts else "Nothing sensitive was sent") + " 🔒"
 
 
-def render_answer(console: Console, text: str, *, spans_masked_total: int, escalated: bool) -> None:
-    text = re.sub(r"<think>.*?(?:</think>|\Z)", "", text, flags=re.DOTALL).strip()
+_THINK_RE = re.compile(r"<think>.*?(?:</think>|\Z)", re.DOTALL)
+
+
+def build_answer(text: str, *, remote: bool, masked: int, withheld: int) -> Panel:
+    """The 'Orca says' panel: rendered markdown (or ranked hypotheses when the
+    model answers in the structured schema), then the privacy footer."""
+    text = _THINK_RE.sub("", text).strip()
     structured = try_parse_structured(text)
-    body = Text()
+    parts: list = []
 
     if structured:
+        body = Text()
         body.append(structured.summary + "\n", style="orca.body")
         if structured.hypotheses:
             body.append("\n")
             ranked = sorted(structured.hypotheses, key=lambda h: h.confidence, reverse=True)
             for i, h in enumerate(ranked, start=1):
-                pct = round(h.confidence * 100)
                 body.append(f"  {i}. {h.claim:<24}", style="orca.body")
                 body.append(f" {_bar(h.confidence)} ", style="orca.primary")
-                body.append(f"{pct}%\n", style="orca.muted")
+                body.append(f"{round(h.confidence * 100)}%\n", style="orca.muted")
             body.append("  (model-reported confidence, not a calibrated probability)\n", style="orca.muted")
         if structured.next_steps:
             body.append("\n  Next steps:\n", style="orca.heading")
             for step in structured.next_steps:
                 body.append(f"    • {step}\n", style="orca.body")
+        parts.append(body)
     else:
-        body.append(text.strip() + "\n", style="orca.body")
+        parts.append(Markdown(text or "(no answer)", style="orca.body"))
 
-    body.append("\n" + privacy_footer(spans_masked_total=spans_masked_total, escalated=escalated), style="orca.shield")
+    parts.append(Text("\n" + privacy_footer(remote=remote, masked=masked, withheld=withheld), style="orca.shield"))
+    return Panel(Group(*parts), title="🐋 Orca says:", title_align="left", border_style="orca.border")
 
-    console.print(
-        Panel(body, title="🐋 Orca says:", title_align="left", border_style="orca.border")
-    )
+
+def render_answer(console: Console, text: str, *, remote: bool, masked: int, withheld: int) -> None:
+    console.print(build_answer(text, remote=remote, masked=masked, withheld=withheld))

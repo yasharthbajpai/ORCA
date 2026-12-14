@@ -26,6 +26,7 @@ class SpanCategory(str, Enum):
     PRIVATE_KEY = "private_key"
     HOME_PATH = "home_path"
     HIGH_ENTROPY = "high_entropy"
+    ENV_SECRET = "env_secret"
     PERSON = "person"
     ADDRESS = "address"
     ORGANIZATION = "organization"

@@ -1,22 +1,22 @@
 from orca.ui.says import privacy_footer, try_parse_structured
 
 
-def test_privacy_footer_stayed_local():
-    assert privacy_footer(spans_masked_total=0, escalated=False) == "Stayed fully local. 🔒"
+def test_footer_local():
+    assert privacy_footer(remote=False, masked=0, withheld=0) == "Stayed fully local. 🔒"
 
 
-def test_privacy_footer_no_secrets_harmed():
-    assert privacy_footer(spans_masked_total=0, escalated=True) == "No secrets were harmed. 🔒"
+def test_footer_nothing_sensitive():
+    assert privacy_footer(remote=True, masked=0, withheld=0) == "Nothing sensitive was sent 🔒"
 
 
-def test_privacy_footer_reports_real_count():
-    footer = privacy_footer(spans_masked_total=3, escalated=True)
-    assert "3 secrets masked before leaving" in footer
+def test_footer_reports_real_counts():
+    footer = privacy_footer(remote=True, masked=3, withheld=2)
+    assert "3 secrets masked" in footer and "2 files stayed on your Mac" in footer
 
 
-def test_privacy_footer_singular():
-    footer = privacy_footer(spans_masked_total=1, escalated=True)
-    assert "1 secret masked" in footer
+def test_footer_singular():
+    footer = privacy_footer(remote=True, masked=1, withheld=1)
+    assert "1 secret masked" in footer and "1 file stayed" in footer
 
 
 def test_parse_structured_answer():
@@ -36,14 +36,15 @@ def test_parse_structured_returns_none_for_prose():
     assert try_parse_structured("This is just plain prose with no JSON.") is None
 
 
-def test_think_block_stripped():
+def test_think_block_stripped_from_answer():
     from orca.models.local import strip_tool_calls
     from orca.ui.says import render_answer
-    from rich.console import Console
     from orca.ui.theme import ABYSS_THEME
+    from rich.console import Console
+
     assert strip_tool_calls("<think>hmm</think>Hi") == "Hi"
     assert strip_tool_calls("<think>unterminated") == ""
     c = Console(record=True, width=80, theme=ABYSS_THEME)
-    render_answer(c, "<think>secret plan</think>Answer", spans_masked_total=0, escalated=False)
+    render_answer(c, "<think>secret plan</think>**Answer**", remote=False, masked=0, withheld=0)
     out = c.export_text()
-    assert "Answer" in out and "secret plan" not in out
+    assert "Answer" in out and "secret plan" not in out and "**" not in out  # markdown rendered
