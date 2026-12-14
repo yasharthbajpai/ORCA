@@ -17,6 +17,9 @@ from orca.privacy.detectors import Span, detect_all
 from orca.privacy.vault import MaskResult, Vault
 
 
+MAX_NARRATIVE_CHARS = 4000
+
+
 class ShieldState(str, Enum):
     ACTIVE = "active"          # both stages available
     DEGRADED = "degraded"      # regex only, classifier unavailable
@@ -59,17 +62,19 @@ class PrivacyShield:
             state = ShieldState.DEGRADED
         return ShieldStatus(state=state, classifier_loaded=classifier_loaded)
 
-    def detect(self, text: str) -> list[Span]:
+    def detect(self, text: str, *, narrative: bool = True) -> list[Span]:
+        """Stage 1 always; Stage 2 (the local model) only for free-form prose
+        the user wrote. Running a small LLM over code and tool output is slow
+        and noisy, and secrets there are what Stage 1 is for."""
         spans = detect_all(text)
-        if self._classifier is not None:
+        if narrative and self._classifier is not None and len(text) <= MAX_NARRATIVE_CHARS:
             classifier_spans = self._classifier.classify(text)
             spans = _merge_non_overlapping(spans, classifier_spans)
         return spans
 
-    def mask(self, text: str) -> MaskResult:
-        """Detect + substitute in one call. This is the function every
-        boundary-crossing tool (`ask_advisor`) goes through."""
-        spans = self.detect(text)
+    def mask(self, text: str, *, narrative: bool = True) -> MaskResult:
+        """Detect + substitute in one call."""
+        spans = self.detect(text, narrative=narrative)
         return self.vault.mask(text, spans)
 
     def restore(self, text: str) -> str:

@@ -105,10 +105,10 @@ class AgentSession:
 
     # --- privacy plumbing --------------------------------------------------
 
-    def _mask(self, text: str) -> tuple[str, int]:
+    def _mask(self, text: str, *, narrative: bool = False) -> tuple[str, int]:
         if not self.provider.is_remote:
             return text, 0
-        result = self.gateway.outbound(text)
+        result = self.gateway.outbound(text, narrative=narrative)
         for cat, n in result.category_counts.items():
             self._counts[cat] = self._counts.get(cat, 0) + n
         self.total_masked += result.count
@@ -139,7 +139,7 @@ class AgentSession:
         result = TaskResult()
         self.gateway.stats.reset()
         mark = self.provider.checkpoint()
-        masked_user, n = self._mask(text)
+        masked_user, n = self._mask(text, narrative=True)
         result.masked += n
         self._sent.append(masked_user)
         self.provider.add_user(masked_user)

@@ -186,10 +186,11 @@ class PrivacyGateway:
 
     # --- the choke point -------------------------------------------------
 
-    def outbound(self, text: str) -> MaskResult:
-        """Mask `text` before it goes to a remote model."""
+    def outbound(self, text: str, *, narrative: bool = False) -> MaskResult:
+        """Mask `text` before it goes to a remote model. `narrative=True` is for
+        prose the user typed, which also gets the on-device name/address check."""
         known = self._known_spans(text)
-        detected = [s for s in self.shield.detect(text) if not any(s.overlaps(k) for k in known)]
+        detected = [s for s in self.shield.detect(text, narrative=narrative) if not any(s.overlaps(k) for k in known)]
         result = self.shield.vault.mask(text, sorted(known + detected, key=lambda s: s.start))
         self.stats.masked += result.count
         return result

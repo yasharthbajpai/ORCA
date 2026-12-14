@@ -1,6 +1,6 @@
 """Stage 2 of the privacy shield: an on-device model for the PII regex
-cannot catch — person names, street addresses, employer names, and
-medical/financial narrative.
+cannot catch — person names, street addresses, and employer or
+organization names.
 
 This always runs against the small `shield` model (`mlx-community/Qwen3-0.6B-4bit`),
 which stays co-resident with whichever driver model is loaded — at 0.35GB
@@ -16,24 +16,25 @@ from dataclasses import dataclass
 from orca.models.registry import DEFAULT_CLASSIFIER, MODEL_REGISTRY
 from orca.privacy.detectors import Span, SpanCategory
 
+# Only names, addresses and organizations. The 0.6B model is unreliable on anything
+# fuzzier: asked for "medical/financial narrative" it flagged ordinary words like
+# "this folder" and "config", so anything outside this map is ignored.
 _CATEGORY_MAP = {
     "person": SpanCategory.PERSON,
     "address": SpanCategory.ADDRESS,
     "organization": SpanCategory.ORGANIZATION,
     "employer": SpanCategory.ORGANIZATION,
-    "medical": SpanCategory.OTHER,
-    "financial": SpanCategory.OTHER,
 }
 
 _SYSTEM_PROMPT = (
     "You are a privacy-detection classifier running locally on a user's "
-    "device. Given a block of text, identify spans containing: person "
-    "names, street/home addresses, employer or organization names, and "
-    "narrative medical or financial details that could identify someone. "
-    "Do NOT flag emails, phone numbers, card numbers, or API keys — those "
-    "are handled separately. Respond with ONLY a JSON array, no prose, in "
-    'the form: [{"text": "<exact substring>", "category": "person|address|'
-    'organization|medical|financial"}]. If nothing qualifies, respond with []'
+    "device. Given a block of text, list only the real person names, street or "
+    "home addresses, and employer or organization names it contains. "
+    "Do NOT flag emails, phone numbers, card numbers or API keys (handled "
+    "elsewhere), and do NOT flag ordinary words, file or folder names, code, "
+    "or technical terms. Respond with ONLY a JSON array, no prose, in the "
+    'form: [{"text": "<exact substring>", "category": "person|address|'
+    'organization"}]. If nothing qualifies, respond with []'
 )
 
 _JSON_ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
@@ -104,21 +105,21 @@ class PrivacyClassifier:
             items = json.loads(match.group(0))
         except json.JSONDecodeError:
             return []
+        if not isinstance(items, list):
+            return []
 
         spans: list[Span] = []
-        search_from = 0
         for item in items:
             if not isinstance(item, dict):
                 continue
             snippet = str(item.get("text", "")).strip()
-            category_raw = str(item.get("category", "")).lower()
-            if not snippet:
+            category = _CATEGORY_MAP.get(str(item.get("category", "")).lower())
+            if not snippet or category is None:
                 continue
-            category = _CATEGORY_MAP.get(category_raw, SpanCategory.OTHER)
+            if not _plausible(snippet, category, original_text):
+                continue
 
-            idx = original_text.find(snippet, search_from)
-            if idx == -1:
-                idx = original_text.find(snippet)
+            idx = original_text.find(snippet)
             if idx == -1:
                 # Model hallucinated a span not present verbatim; skip it
                 # rather than guess at an offset.
@@ -135,3 +136,33 @@ class PrivacyClassifier:
                 )
             )
         return spans
+
+
+_NAME_PARTICLES = {"de", "da", "di", "del", "van", "von", "der", "bin", "al", "la", "le", "of", "and", "&"}
+_NOT_NAMES = {
+    "i", "me", "my", "mine", "you", "your", "yours", "we", "us", "our", "he", "him", "his", "she", "her",
+    "they", "them", "their", "it", "its", "this", "that", "these", "those", "the", "a", "an",
+}
+
+
+def _plausible(snippet: str, category: SpanCategory, original: str) -> bool:
+    """Reject what a 0.6B model gets wrong. Masking ordinary words makes Orca
+    unusable ("tell me about <REDACTED_1>"), so a false alarm costs more than
+    a miss — regex and known-secret matching are the real safety net."""
+    letters = [c for c in snippet if c.isalpha()]
+    if len(letters) < 2:
+        return False  # "1", "a"
+    # Flagging nearly the whole message is the model confusing the task with the answer.
+    if len(original) > 20 and len(snippet) > 0.85 * len(original):
+        return False
+    words = re.findall(r"[A-Za-z][\w'.-]*", snippet)
+    if not words:
+        return False
+    if category in (SpanCategory.PERSON, SpanCategory.ORGANIZATION):
+        # Names are capitalised ("Priya Sharma"); "this folder", "config", "me" are not.
+        if any(w.lower() in _NOT_NAMES for w in words):
+            return False
+        return all(w[0].isupper() or w.lower() in _NAME_PARTICLES for w in words) and any(w[0].isupper() for w in words)
+    if category == SpanCategory.ADDRESS:
+        return any(c.isdigit() for c in snippet) and any(w[0].isupper() for w in words)
+    return False

@@ -223,3 +223,19 @@ def test_provider_switch_reset_clears_history_and_vault(tmp_path):
     session.ask("mail dev@example.com")
     session.reset()
     assert provider.messages == [] and len(session.gateway.shield.vault) == 0
+
+
+def test_classifier_only_runs_on_what_the_user_typed(tmp_path):
+    """Tool output (code, logs) must not go through the small model: slow and noisy."""
+    calls = []
+
+    class SpyShield(PrivacyShield):
+        def detect(self, text, *, narrative=True):
+            calls.append(narrative)
+            return super().detect(text, narrative=narrative)
+
+    (tmp_path / "a.txt").write_text("hello\n")
+    gw = PrivacyGateway(tmp_path, SpyShield(use_classifier=False))
+    provider = FakeProvider([call("Read", file_path="a.txt"), Turn(text="ok")])
+    AgentSession(provider, ToolExecutor(tmp_path, gw), gw, Hooks()).ask("what is in a.txt?")
+    assert calls[0] is True and all(c is False for c in calls[1:])
