@@ -364,8 +364,9 @@ def needs_setup() -> bool:
     return not CONFIG_PATH.exists() and sys.stdin.isatty()
 
 
-def _new_session(rt_console: Console, root: Path, config: OrcaConfig, shield: PrivacyShield,
-                 gateway: PrivacyGateway, yolo: bool) -> tuple[Provider, AgentSession]:
+def _new_session(
+    root: Path, config: OrcaConfig, gateway: PrivacyGateway, yolo: bool
+) -> tuple[Provider, AgentSession]:
     system = build_system_prompt(root)
     if config.is_remote:
         system = gateway.outbound(system).masked_text
@@ -383,7 +384,7 @@ def _swap_provider(rt: Runtime, note: str) -> None:
     rt.config.save()
     apply_bedrock_env(rt.config)
     rt.gateway.shield.vault.reset()
-    rt.provider, rt.session = _new_session(rt.console, rt.root, rt.config, rt.shield, rt.gateway, rt.yolo)
+    rt.provider, rt.session = _new_session(rt.root, rt.config, rt.gateway, rt.yolo)
     ok, detail = rt.provider.probe()
     rt.console.print(f"[orca.ready]✓[/orca.ready] {note} [orca.muted](fresh conversation)[/orca.muted]")
     if not ok:
@@ -479,7 +480,7 @@ def repl(root: Path, *, yolo: bool = False, plain: bool = False) -> None:
         shield.warm_up()
     gateway = PrivacyGateway(root, shield, config.privacy.local_only)
 
-    provider, session = _new_session(console, root, config, shield, gateway, yolo)
+    provider, session = _new_session(root, config, gateway, yolo)
     render_splash(console, config, shield, provider)
     rt = Runtime(console, root, config, shield, gateway, provider, session, yolo)
 
