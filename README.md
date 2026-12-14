@@ -144,7 +144,7 @@ orca/
 ## Releasing
 
 Releases are automatic. A push to `main` that changes `orca/**` or
-`pyproject.toml` runs the tests on macOS and, if they pass, publishes the next
+`pyproject.toml` runs the tests on Linux and, if they pass, publishes the next
 patch version of `orcaa` to PyPI using
 [trusted publishing](https://docs.pypi.org/trusted-publishers/) (no API token
 stored). See [`.github/workflows/publish.yml`](.github/workflows/publish.yml).

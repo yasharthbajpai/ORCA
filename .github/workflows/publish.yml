@@ -6,6 +6,7 @@ on:
     paths:
       - "orca/**"
       - "pyproject.toml"
+      - ".github/workflows/publish.yml"
   workflow_dispatch:
 
 # One release at a time so version bumps can't race.
@@ -15,7 +16,9 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-latest
+    # Linux starts in seconds. The tests use fake providers (no Apple hardware needed)
+    # and this also checks Orca installs and runs without the Apple-only MLX packages.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
