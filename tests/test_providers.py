@@ -285,9 +285,9 @@ def test_anthropic_retries_plain_when_optional_params_rejected():
         def stream(self, **kw):
             calls.append(kw)
             if "fallbacks" in kw or "output_config" in kw or "cache_control" in kw:
-                request = __import__("httpx").Request("POST", "https://x")
-                response = __import__("httpx").Response(400, request=request)
-                raise anthropic.BadRequestError("unknown parameter", response=response, body=None)
+                err = anthropic.BadRequestError.__new__(anthropic.BadRequestError)
+                err.message = "unknown parameter"
+                raise err
             yield FakeAnthropicStream([], final)
 
     p = AnthropicProvider("claude-sonnet-5-5", "S")
