@@ -14,6 +14,8 @@ so the model does the work without ever seeing them.
 
 [![PyPI](https://img.shields.io/pypi/v/orcaa)](https://pypi.org/project/orcaa/)
 
+🎬 **Demo video:** [Watch Orca in action](https://drive.google.com/file/d/1kFk96JK18M29OCx3rAN8q7kenqoQL4rY/view?usp=sharing)
+
 ```
 🐋 Diving into "explain how config is loaded"
    📄 Read  orca/config.py           ✓  179 lines · 🔒 1 masked

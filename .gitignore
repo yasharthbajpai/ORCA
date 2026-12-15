@@ -3,3 +3,19 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .env
+.env.*
+!.env.example
+
+# Build artifacts
+*.egg-info/
+build/
+dist/
+
+# Launch/brag video output
+brag-output/
+*.mp4
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
